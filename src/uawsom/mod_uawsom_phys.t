@@ -2305,7 +2305,7 @@ contains
       vcts%vbarLC(ixO^S,idim,2)=wLp(ixO^S,mom(idimE))
       vcts%vbarRC(ixO^S,idim,2)=wRp(ixO^S,mom(idimE))
       vcts%vbarC(ixO^S,idim,2)=(vcts%cbarmax(ixO^S,idim)*vcts%vbarLC(ixO^S,idim,2) &
-           +vcts%cbarmin(ixO^S,idim)*vcts%vbarRC(ixO^S,idim,1))&
+           +vcts%cbarmin(ixO^S,idim)*vcts%vbarRC(ixO^S,idim,2))&
           /(vcts%cbarmax(ixO^S,idim)+vcts%cbarmin(ixO^S,idim))
     case default
       call mpistop('choose average, uct_contact,or uct_hll for type_ct!')
@@ -2322,7 +2322,7 @@ contains
     double precision, intent(out):: csound(ixI^S)
     double precision :: cfast2(ixI^S), AvMinCs2(ixI^S), b2(ixI^S), kmax
     double precision :: inv_rho(ixO^S)
-
+    double precision :: zeta(ixI^S), pwave(ixI^S), awave(ixI^S)
     if(has_equi_rho0) then
       inv_rho(ixO^S) = 1d0/(w(ixO^S,rho_) + block%equi_vars(ixO^S,equi_rho0_,b0i))
     else
@@ -2330,6 +2330,23 @@ contains
     endif
 
     call uawsom_get_csound2(w,x,ixI^L,ixO^L,csound)
+
+    !> Below to ! store B^2, corrects for wave pressure not influence csound which affects hll method
+    call get_zeta(w,x,ixI^L,ixO^L,zeta)
+
+    pwave(ixO^S) = &
+        (zeta(ixO^S)+1.d0) * &
+        (w(ixO^S,wkplus_)+w(ixO^S,wkminus_)) / &
+        (4.d0*(1.d0+ff*(zeta(ixO^S)-1.d0))) + &
+        0.5d0*(w(ixO^S,wAplus_)+w(ixO^S,wAminus_))
+
+    csound(ixO^S) = csound(ixO^S) + &
+        0.5d0*pwave(ixO^S)*inv_rho
+
+    awave(ixO^S) = abs(uawsom_mag_i_all(w,ixI^L,ixO^L,idim)) * &
+        sqrt(inv_rho) * max(1.d0, &
+        sqrt(2.d0*(1.d0+ff*(zeta(ixO^S)-1.d0)) / &
+            (zeta(ixO^S)+1.d0)))
 
     ! store |B|^2 in v
     b2(ixO^S) = uawsom_mag_en_all(w,ixI^L,ixO^L)
@@ -2355,6 +2372,10 @@ contains
             uawsom_etah * sqrt(b2(ixO^S))*inv_rho*kmax)
     end if
 
+    csound(ixO^S) = 0.5d0*(csound(ixO^S)+awave(ixO^S) + &
+    sqrt((csound(ixO^S)-awave(ixO^S))**2 + &
+         4.d0*pwave(ixO^S)*inv_rho))
+
   end subroutine uawsom_get_csound
 
   !> Calculate fast magnetosonic wave speed
@@ -2367,6 +2388,7 @@ contains
     double precision :: cfast2(ixI^S), AvMinCs2(ixI^S), b2(ixI^S), kmax
     double precision :: inv_rho(ixO^S)
     double precision :: tmp(ixI^S)
+    double precision :: zeta(ixI^S), pwave(ixI^S), awave(ixI^S)
 
     call uawsom_get_rho(w,x,ixI^L,ixO^L,tmp)
     inv_rho(ixO^S) = 1d0/tmp(ixO^S)
@@ -2382,6 +2404,23 @@ contains
     else
       csound(ixO^S)=uawsom_gamma*uawsom_adiab*tmp(ixO^S)**gamma_1
     end if
+
+    !> below corrects for no wave pressure on csound
+    call get_zeta(w,x,ixI^L,ixO^L,zeta)
+
+    pwave(ixO^S) = &
+        (zeta(ixO^S)+1.d0) * &
+        (w(ixO^S,wkplus_)+w(ixO^S,wkminus_)) / &
+        (4.d0*(1.d0+ff*(zeta(ixO^S)-1.d0))) + &
+        0.5d0*(w(ixO^S,wAplus_)+w(ixO^S,wAminus_))
+
+    csound(ixO^S) = csound(ixO^S) + &
+        0.5d0*pwave(ixO^S)*inv_rho
+
+    awave(ixO^S) = abs(uawsom_mag_i_all(w,ixI^L,ixO^L,idim)) * &
+        sqrt(inv_rho) * max(1.d0, &
+        sqrt(2.d0*(1.d0+ff*(zeta(ixO^S)-1.d0)) / &
+            (zeta(ixO^S)+1.d0)))
 
     ! store |B|^2 in v
     b2(ixO^S)        = uawsom_mag_en_all(w,ixI^L,ixO^L)
@@ -2405,6 +2444,10 @@ contains
        csound(ixO^S) = max(sqrt(half*(cfast2(ixO^S)+AvMinCs2(ixO^S))), &
             uawsom_etah * sqrt(b2(ixO^S))*inv_rho*kmax)
     end if
+
+    csound(ixO^S) = 0.5d0*(csound(ixO^S)+awave(ixO^S) + &
+        sqrt((csound(ixO^S)-awave(ixO^S))**2 + &
+            4.d0*pwave(ixO^S)*inv_rho))
 
   end subroutine uawsom_get_csound_prim
 
@@ -2638,9 +2681,17 @@ contains
     !> MAX UPDATE: Need to have AW and kink pressure in total pressure 
     !> Important in spherical or cylidrical coordinates.
 
-    p(ixO^S) = p(ixO^S) + 0.5d0 * sum(w(ixO^S, mag(:))**2, dim=ndim+1) + & 
-    (zeta(ixO^S)+1.d0)*(w(ixO^S,wkplus_)+w(ixO^S,wkminus_))/4.d0  + &
-    (w(ixO^S,wAplus_)+w(ixO^S,wAminus_))/2.d0
+    !p(ixO^S) = p(ixO^S) + 0.5d0 * sum(w(ixO^S, mag(:))**2, dim=ndim+1) + & 
+    !(zeta(ixO^S)+1.d0)*(w(ixO^S,wkplus_)+w(ixO^S,wkminus_))/4.d0  + &
+    !(w(ixO^S,wAplus_)+w(ixO^S,wAminus_))/2.d0
+
+    !> Below corrects for 1 not equal to 1+f(zeta-1) 
+    p(ixO^S) = p(ixO^S) + &
+    0.5d0*sum(w(ixO^S,mag(:))**2,dim=ndim+1) + &
+    (zeta(ixO^S)+1.d0) * &
+    (w(ixO^S,wkplus_)+w(ixO^S,wkminus_)) / &
+    (4.d0*(1.d0+ff*(zeta(ixO^S)-1.d0))) + &
+    0.5d0*(w(ixO^S,wAplus_)+w(ixO^S,wAminus_))
 
 
   end subroutine uawsom_get_p_total
@@ -2670,12 +2721,26 @@ contains
 
     call get_zeta(w,x,ixI^L,ixO^L,zeta)
 
-    if(uawsom_energy) then 
-      ptotal(ixO^S)=w(ixO^S,p_)+0.5d0*sum(w(ixO^S,mag(:))**2,dim=ndim+1)+&
-                                (zeta(ixO^S)+1.d0)*(w(ixO^S,wkplus_) + w(ixO^S,wkminus_))/4.d0+&
-                                (w(ixO^S,wAplus_) + w(ixO^S,wAminus_))/2.0d0 ! Max: Added AW + Kink pressure
+    !if(uawsom_energy) then 
+    !  ptotal(ixO^S)=w(ixO^S,p_)+0.5d0*sum(w(ixO^S,mag(:))**2,dim=ndim+1)+&
+    !                           (zeta(ixO^S)+1.d0)*(w(ixO^S,wkplus_) + w(ixO^S,wkminus_))/4.d0+&
+    !                            (w(ixO^S,wAplus_) + w(ixO^S,wAminus_))/2.0d0 ! Max: Added AW + Kink pressure
+    !else
+    !  ptotal(ixO^S)=uawsom_adiab*w(ixO^S,rho_)**uawsom_gamma+0.5d0*sum(w(ixO^S,mag(:))**2,dim=ndim+1)
+    !end if
+
+    !> Below corrects for 1 not equal to 1+f(zeta-1)
+    if (uawsom_energy) then
+        ptotal(ixO^S) = w(ixO^S,p_) + &
+            0.5d0*sum(w(ixO^S,mag(:))**2,dim=ndim+1) + &
+            (zeta(ixO^S)+1.d0) * &
+            (w(ixO^S,wkplus_)+w(ixO^S,wkminus_)) / &
+            (4.d0*(1.d0+ff*(zeta(ixO^S)-1.d0))) + &
+            0.5d0*(w(ixO^S,wAplus_)+w(ixO^S,wAminus_))
     else
-      ptotal(ixO^S)=uawsom_adiab*w(ixO^S,rho_)**uawsom_gamma+0.5d0*sum(w(ixO^S,mag(:))**2,dim=ndim+1)
+        ptotal(ixO^S) = &
+            uawsom_adiab*w(ixO^S,rho_)**uawsom_gamma + &
+            0.5d0*sum(w(ixO^S,mag(:))**2,dim=ndim+1)
     end if
 
     if (uawsom_Hall) then
@@ -2860,9 +2925,17 @@ contains
 
     call get_zeta(w,x,ixI^L,ixO^L,zeta)
 
-    ptotal(ixO^S)=pgas(ixO^S)+0.5d0*sum(w(ixO^S,mag(:))**2,dim=ndim+1)+&
-                                (zeta(ixO^S)+1.d0)*(w(ixO^S,wkplus_) + w(ixO^S,wkminus_))/4.d0+&
-                                (w(ixO^S,wAplus_) + w(ixO^S,wAminus_))/2.d0 ! Max: added AW + kink pressure
+    !ptotal(ixO^S)=pgas(ixO^S)+0.5d0*sum(w(ixO^S,mag(:))**2,dim=ndim+1)+&
+    !                            (zeta(ixO^S)+1.d0)*(w(ixO^S,wkplus_) + w(ixO^S,wkminus_))/4.d0+&
+    !                            (w(ixO^S,wAplus_) + w(ixO^S,wAminus_))/2.d0 ! Max: added AW + kink pressure
+
+    !> Below corrects for 1 not equal to 1+f(zeta-1)
+    ptotal(ixO^S) = pgas(ixO^S) + &
+        0.5d0*sum(w(ixO^S,mag(:))**2,dim=ndim+1) + &
+        (zeta(ixO^S)+1.d0) * &
+        (w(ixO^S,wkplus_)+w(ixO^S,wkminus_)) / &
+        (4.d0*(1.d0+ff*(zeta(ixO^S)-1.d0))) + &
+        0.5d0*(w(ixO^S,wAplus_)+w(ixO^S,wAminus_))
 
     ! Get flux of tracer
     do iw=1,uawsom_n_tracer
@@ -3552,7 +3625,7 @@ contains
 
     Bmag(ixO^S) = (B(ixO^S,1)**2.d0 + B(ixO^S,2)**2 + B(ixO^S,3)**2)**0.5d0
     
-    radius(ixO^S) = 1.d8/unit_length * (0.5d0/Bmag(ixO^S))**0.5d0 
+    radius(ixO^S) = 1.d8/unit_length * ((2.0d0/unit_magneticfield)/Bmag(ixO^S))**0.5d0
 
     if(qsourcesplit .eqv. .false.) then
       active = .true.
@@ -3568,104 +3641,102 @@ contains
       Gamma_plus(ixO^S) = (2.0d0 / Lperp_AW(ixO^S)) * (wCT(ixO^S, wAminus_)/wCT(ixO^S,rho_))**0.5d0 
       Gamma_minus(ixO^S) = (2.0d0 / Lperp_AW(ixO^S)) * (wCT(ixO^S, wAplus_)/wCT(ixO^S,rho_))**0.5d0
   
-      if(B0field) then
-        Bref(ixI^S,1:ndir)=wCT(ixI^S,mag(1:ndir))+block%B0(ixI^S,1:ndir,0) !> Magnetic field pertubations change the radius of flux tube
-      else
-        Bref(ixI^S,1:ndir)=wCT(ixI^S,mag(1:ndir)) 
-      end if
+      !if(B0field) then
+      !  Bref(ixI^S,1:ndir)=wCT(ixI^S,mag(1:ndir))+block%B0(ixI^S,1:ndir,0) !> Magnetic field pertubations change the radius of flux tube
+      !else
+      !  Bref(ixI^S,1:ndir)=wCT(ixI^S,mag(1:ndir)) 
+      !end if
 
-      Bmagref(ixI^S) = sqrt(Bref(ixI^S,1)**2 + Bref(ixI^S,2)**2 + Bref(ixI^S,3)**2)
+      !Bmagref(ixI^S) = sqrt(Bref(ixI^S,1)**2 + Bref(ixI^S,2)**2 + Bref(ixI^S,3)**2)
 
-      vA(ixI^S) = Bmagref(ixI^S) / dsqrt(wCT(ixI^S,rho_))
-      vk(ixI^S) = Bmagref(ixI^S) / dsqrt(0.5d0*wCT(ixI^S,rho_)*(1+zeta(ixI^S))*((1+ff*zeta(ixI^S)-ff)**(-1.d0)))
+      !vA(ixI^S) = Bmagref(ixI^S) / dsqrt(wCT(ixI^S,rho_))
+      !vk(ixI^S) = Bmagref(ixI^S) / dsqrt(0.5d0*wCT(ixI^S,rho_)*(1+zeta(ixI^S))*((1+ff*zeta(ixI^S)-ff)**(-1.d0)))
 
-      lnvA(ixI^S) = log(vA(ixI^S))
-      lnvk(ixI^S) = log(vk(ixI^S))
+      !lnvA(ixI^S) = log(vA(ixI^S))
+      !lnvk(ixI^S) = log(vk(ixI^S))
 
-      b_1(ixI^S) = Bref(ixI^S,1) / Bmagref(ixI^S)  ! b_r in spherical 
-      b_2(ixI^S) = Bref(ixI^S,2) / Bmagref(ixI^S)  ! b_theta
-      b_3(ixI^S) = Bref(ixI^S,3) / Bmagref(ixI^S)  ! b_phi
+      !b_1(ixI^S) = Bref(ixI^S,1) / Bmagref(ixI^S)  ! b_r in spherical 
+      !b_2(ixI^S) = Bref(ixI^S,2) / Bmagref(ixI^S)  ! b_theta
+      !b_3(ixI^S) = Bref(ixI^S,3) / Bmagref(ixI^S)  ! b_phi
 
       !!--- gradients of log(V_A) and log(V_k) in all 3 directions ---
-      call gradient(lnvA, ixI^L, ixO^L, 1, d_lnvA_1)  ! = d lnV / dr
-      call gradient(lnvA, ixI^L, ixO^L, 2, d_lnvA_2)  ! = (1/r) d lnV / dtheta
-      call gradient(lnvA, ixI^L, ixO^L, 3, d_lnvA_3)  ! = (1/(r sin theta)) d lnV / dphi
+      !call gradient(lnvA, ixI^L, ixO^L, 1, d_lnvA_1)  ! = d lnV / dr
+      !call gradient(lnvA, ixI^L, ixO^L, 2, d_lnvA_2)  ! = (1/r) d lnV / dtheta
+      !call gradient(lnvA, ixI^L, ixO^L, 3, d_lnvA_3)  ! = (1/(r sin theta)) d lnV / dphi
 
-      call gradient(lnvk, ixI^L, ixO^L, 1, d_lnvk_1)
-      call gradient(lnvk, ixI^L, ixO^L, 2, d_lnvk_2)
-      call gradient(lnvk, ixI^L, ixO^L, 3, d_lnvk_3)
+      !call gradient(lnvk, ixI^L, ixO^L, 1, d_lnvk_1)
+      !call gradient(lnvk, ixI^L, ixO^L, 2, d_lnvk_2)
+      !call gradient(lnvk, ixI^L, ixO^L, 3, d_lnvk_3)
 
       !!--- directional derivative along V_A,k ---
-      term1(ixO^S)  = vA(ixO^S)*(b_1(ixO^S)*d_lnvA_1(ixO^S) + b_2(ixO^S)*d_lnvA_2(ixO^S) + b_3(ixO^S)*d_lnvA_3(ixO^S))
-      term1k(ixO^S) = vk(ixO^S)*(b_1(ixO^S)*d_lnvk_1(ixO^S) + b_2(ixO^S)*d_lnvk_2(ixO^S) + b_3(ixO^S)*d_lnvk_3(ixO^S))
+      !term1(ixO^S)  = vA(ixO^S)*(b_1(ixO^S)*d_lnvA_1(ixO^S) + b_2(ixO^S)*d_lnvA_2(ixO^S) + b_3(ixO^S)*d_lnvA_3(ixO^S))
+      !term1k(ixO^S) = vk(ixO^S)*(b_1(ixO^S)*d_lnvk_1(ixO^S) + b_2(ixO^S)*d_lnvk_2(ixO^S) + b_3(ixO^S)*d_lnvk_3(ixO^S))
 
-      call uawsom_get_v(wCT,x,ixI^L,ixI^L,v)
-      call curlvector(v, ixI^L, ixO^L, curlv, idirmin, 1, 3)
+      !call uawsom_get_v(wCT,x,ixI^L,ixI^L,v)
+      !call curlvector(v, ixI^L, ixO^L, curlv, idirmin, 1, 3)
 
-      term2(ixO^S) = b_1(ixO^S)*curlv(ixO^S,1) + b_2(ixO^S)*curlv(ixO^S,2) + b_3(ixO^S)*curlv(ixO^S,3)
+      !term2(ixO^S) = b_1(ixO^S)*curlv(ixO^S,1) + b_2(ixO^S)*curlv(ixO^S,2) + b_3(ixO^S)*curlv(ixO^S,3)
 
       !!--- reflection magnitude and limiter / F-factor as before ---
-      Rimb(ixO^S)  = dsqrt(term1(ixO^S)**2.d0 + term2(ixO^S)**2.d0) 
-      !Rimbk(ixO^S) = dsqrt(term1k(ixO^S)**2.d0 + term2(ixO^S)**2.d0)
-
-      !Rimb(ixO^S)  = dsqrt(term2(ixO^S)**2.d0)
+      !Rimb(ixO^S)  = dsqrt(term1(ixO^S)**2.d0 + term2(ixO^S)**2.d0) 
+      !!Rimbk(ixO^S) = dsqrt(term1k(ixO^S)**2.d0 + term2(ixO^S)**2.d0)
 
       !> Rimbk not dependent on field aligned vorticity 
-      Rimbk(ixO^S)  = dsqrt(term1k(ixO^S)**2.d0) 
+      !Rimbk(ixO^S)  = dsqrt(term1k(ixO^S)**2.d0) 
 
       !!> Compute the limit of reflection depending on dissipation rate
-      Rlim(ixO^S)  = min(Rimb(ixO^S), max(Gamma_plus(ixO^S), Gamma_minus(ixO^S)))
-      Rlimk(ixO^S) = min(Rimbk(ixO^S), max(wCT(ixO^S,wkplus_)**(1.d0/2.d0)/(wCT(ixO^S,rho_)*(1+ff*zeta(ixO^S)-ff)**(-1.d0))**0.5d0/Lperp(ixO^S), &
-                                            wCT(ixO^S,wkminus_)**(1.d0/2.d0)/(wCT(ixO^S,rho_)*(1+ff*zeta(ixO^S)-ff)**(-1.d0))**0.5d0/Lperp(ixO^S)))
+      !Rlim(ixO^S)  = min(Rimb(ixO^S), max(Gamma_plus(ixO^S), Gamma_minus(ixO^S)))
+      !Rlimk(ixO^S) = min(Rimbk(ixO^S), max(wCT(ixO^S,wkplus_)**(1.d0/2.d0)/(wCT(ixO^S,rho_)*(1+ff*zeta(ixO^S)-ff)**(-1.d0))**0.5d0/Lperp(ixO^S), &
+      !                                      wCT(ixO^S,wkminus_)**(1.d0/2.d0)/(wCT(ixO^S,rho_)*(1+ff*zeta(ixO^S)-ff)**(-1.d0))**0.5d0/Lperp(ixO^S)))
 
       !!--- compute F and Fk in 3D loops (same logic as 2.5D but over ix1,ix2,ix3) ---
       !!> Note: AWSoM equations assume w+ propagates with the field and w- against it.
       !!>       So, the wA+- will appear below the opposite to the equations in e.g., VDH2014
 
-      eps_small = 1.0d-30
+      !eps_small = 1.0d-30
 
-      F(ixO^S)=0.0d0
+      !F(ixO^S)=0.0d0
 
-      where(wCT(ixO^S,wAminus_) > eps_small .and. 4.0d0*(wCT(ixO^S,wAplus_)) <= wCT(ixO^S,wAminus_))
-        F(ixO^S) = 1.0d0 - 2.0d0*sqrt( wCT(ixO^S,wAplus_) / wCT(ixO^S,wAminus_))
-      elsewhere(wCT(ixO^S,wAplus_) > eps_small .and. 4.0d0*wCT(ixO^S,wAminus_) <= wCT(ixO^S,wAplus_))
-        F(ixO^S) = 2.0d0*sqrt(wCT(ixO^S,wAminus_) / wCT(ixO^S,wAplus_)) - 1.0d0
-      endwhere
+      !where(wCT(ixO^S,wAminus_) > eps_small .and. 4.0d0*(wCT(ixO^S,wAplus_)) <= wCT(ixO^S,wAminus_))
+      !  F(ixO^S) = 1.0d0 - 2.0d0*sqrt( wCT(ixO^S,wAplus_) / wCT(ixO^S,wAminus_))
+      !elsewhere(wCT(ixO^S,wAplus_) > eps_small .and. 4.0d0*wCT(ixO^S,wAminus_) <= wCT(ixO^S,wAplus_))
+      !  F(ixO^S) = 2.0d0*sqrt(wCT(ixO^S,wAminus_) / wCT(ixO^S,wAplus_)) - 1.0d0
+      !endwhere
 
-      Fk(ixO^S)=0.0d0
-      where(wCT(ixO^S,wkminus_) > eps_small .and. 4.0d0*(wCT(ixO^S,wkplus_)) <= wCT(ixO^S,wkminus_))
-        Fk(ixO^S) = 1.0d0 - 2.0d0*sqrt( wCT(ixO^S,wkplus_) / wCT(ixO^S,wkminus_))
-      elsewhere(wCT(ixO^S,wkplus_) > eps_small .and. 4.0d0*wCT(ixO^S,wkminus_) <= wCT(ixO^S,wkplus_))
-        Fk(ixO^S) = 2.0d0*sqrt(wCT(ixO^S,wkminus_) / wCT(ixO^S,wkplus_)) - 1.0d0
-      endwhere
+      !Fk(ixO^S)=0.0d0
+      !where(wCT(ixO^S,wkminus_) > eps_small .and. 4.0d0*(wCT(ixO^S,wkplus_)) <= wCT(ixO^S,wkminus_))
+      !  Fk(ixO^S) = 1.0d0 - 2.0d0*sqrt( wCT(ixO^S,wkplus_) / wCT(ixO^S,wkminus_))
+      !elsewhere(wCT(ixO^S,wkplus_) > eps_small .and. 4.0d0*wCT(ixO^S,wkminus_) <= wCT(ixO^S,wkplus_))
+      !  Fk(ixO^S) = 2.0d0*sqrt(wCT(ixO^S,wkminus_) / wCT(ixO^S,wkplus_)) - 1.0d0
+      !endwhere
 
       !!--- final reflection coefficients ---
-      Ref(ixO^S) = Rlim(ixO^S)  * F(ixO^S) 
-      Refk(ixO^S)= Rlimk(ixO^S) * Fk(ixO^S)
+      !Ref(ixO^S) = Rlim(ixO^S)  * F(ixO^S) 
+      !Refk(ixO^S)= Rlimk(ixO^S) * Fk(ixO^S)
 
       !> AW evolution no reflection
-      !w(ixO^S,wAminus_) = w(ixO^S,wAminus_) - qdt*(divv(ixO^S)*wCT(ixO^S,wAminus_)/2.0d0 + wCT(ixO^S,wAminus_)*Gamma_minus(ixO^S)) 
-      !w(ixO^S,wAplus_)  = w(ixO^S,wAplus_)  - qdt*(divv(ixO^S)*wCT(ixO^S,wAplus_)/2.0d0 + wCT(ixO^S,wAplus_)*Gamma_plus(ixO^S)) 
+      w(ixO^S,wAminus_) = w(ixO^S,wAminus_) - qdt*(divv(ixO^S)*wCT(ixO^S,wAminus_)/2.0d0 + wCT(ixO^S,wAminus_)*Gamma_minus(ixO^S)) 
+      w(ixO^S,wAplus_)  = w(ixO^S,wAplus_)  - qdt*(divv(ixO^S)*wCT(ixO^S,wAplus_)/2.0d0 + wCT(ixO^S,wAplus_)*Gamma_plus(ixO^S)) 
 
       !> Kink wave evolution no reflection 
-      !w(ixO^S,wkplus_)  = w(ixO^S,wkplus_)  - qdt*(divv(ixO^S)*wCT(ixO^S,wkplus_)/2.d0  + wCT(ixO^S,wkplus_)**(3.d0/2.d0)/(wCT(ixO^S,rho_)*(1+ff*zeta(ixO^S)-ff)**(-1.d0))**0.5d0/Lperp(ixO^S))
-      !w(ixO^S,wkminus_) = w(ixO^S,wkminus_) - qdt*(divv(ixO^S)*wCT(ixO^S,wkminus_)/2.d0 + wCT(ixO^S,wkminus_)**(3.d0/2.d0)/(wCT(ixO^S,rho_)*(1+ff*zeta(ixO^S)-ff)**(-1.d0))**0.5d0/Lperp(ixO^S))
+      w(ixO^S,wkplus_)  = w(ixO^S,wkplus_)  - qdt*(divv(ixO^S)*wCT(ixO^S,wkplus_)/2.d0  + wCT(ixO^S,wkplus_)**(3.d0/2.d0)/(wCT(ixO^S,rho_)*(1+ff*zeta(ixO^S)-ff)**(-1.d0))**0.5d0/Lperp(ixO^S))
+      w(ixO^S,wkminus_) = w(ixO^S,wkminus_) - qdt*(divv(ixO^S)*wCT(ixO^S,wkminus_)/2.d0 + wCT(ixO^S,wkminus_)**(3.d0/2.d0)/(wCT(ixO^S,rho_)*(1+ff*zeta(ixO^S)-ff)**(-1.d0))**0.5d0/Lperp(ixO^S))
 
       !!> Kink wave evolution with reflection
-      w(ixO^S,wkminus_) = w(ixO^S,wkminus_) - qdt*(divv(ixO^S)*wCT(ixO^S,wkminus_)/2.d0 + wCT(ixO^S,wkminus_)**(3.d0/2.d0)/(wCT(ixO^S,rho_)*(1+ff*zeta(ixO^S)-ff)**(-1.d0))**0.5d0/Lperp(ixO^S) + Refk(ixO^S)*(wCT(ixO^S,wkminus_)*wCT(ixO^S,wkplus_))**0.5d0) 
-      w(ixO^S,wkplus_)  = w(ixO^S,wkplus_)  - qdt*(divv(ixO^S)*wCT(ixO^S,wkplus_)/2.d0  + wCT(ixO^S,wkplus_)**(3.d0/2.d0)/(wCT(ixO^S,rho_)*(1+ff*zeta(ixO^S)-ff)**(-1.d0))**0.5d0/Lperp(ixO^S) - Refk(ixO^S)*(wCT(ixO^S,wkminus_)*wCT(ixO^S,wkplus_))**0.5d0) 
+      !w(ixO^S,wkminus_) = w(ixO^S,wkminus_) - qdt*(divv(ixO^S)*wCT(ixO^S,wkminus_)/2.d0 + wCT(ixO^S,wkminus_)**(3.d0/2.d0)/(wCT(ixO^S,rho_)*(1+ff*zeta(ixO^S)-ff)**(-1.d0))**0.5d0/Lperp(ixO^S) + Refk(ixO^S)*(wCT(ixO^S,wkminus_)*wCT(ixO^S,wkplus_))**0.5d0) 
+      !w(ixO^S,wkplus_)  = w(ixO^S,wkplus_)  - qdt*(divv(ixO^S)*wCT(ixO^S,wkplus_)/2.d0  + wCT(ixO^S,wkplus_)**(3.d0/2.d0)/(wCT(ixO^S,rho_)*(1+ff*zeta(ixO^S)-ff)**(-1.d0))**0.5d0/Lperp(ixO^S) - Refk(ixO^S)*(wCT(ixO^S,wkminus_)*wCT(ixO^S,wkplus_))**0.5d0) 
     
       !!> AW evolution with reflection
-      w(ixO^S,wAminus_) = w(ixO^S,wAminus_) - qdt*(divv(ixO^S)*wCT(ixO^S,wAminus_)/2.0d0 + wCT(ixO^S,wAminus_)*Gamma_minus(ixO^S)+ Ref(ixO^S)*(wCT(ixO^S,wAminus_)*wCT(ixO^S,wAplus_))**0.5d0) 
-      w(ixO^S,wAplus_)  = w(ixO^S,wAplus_)  - qdt*(divv(ixO^S)*wCT(ixO^S,wAplus_)/2.0d0 + wCT(ixO^S,wAplus_)*Gamma_plus(ixO^S) - Ref(ixO^S)*(wCT(ixO^S,wAminus_)*wCT(ixO^S,wAplus_))**0.5d0) 
+      !w(ixO^S,wAminus_) = w(ixO^S,wAminus_) - qdt*(divv(ixO^S)*wCT(ixO^S,wAminus_)/2.0d0 + wCT(ixO^S,wAminus_)*Gamma_minus(ixO^S)+ Ref(ixO^S)*(wCT(ixO^S,wAminus_)*wCT(ixO^S,wAplus_))**0.5d0) 
+      !w(ixO^S,wAplus_)  = w(ixO^S,wAplus_)  - qdt*(divv(ixO^S)*wCT(ixO^S,wAplus_)/2.0d0 + wCT(ixO^S,wAplus_)*Gamma_plus(ixO^S) - Ref(ixO^S)*(wCT(ixO^S,wAminus_)*wCT(ixO^S,wAplus_))**0.5d0) 
 
-      if (uawsom_internal_e) then !> MAX UPDATE: Internal energy not affected by function(zeta)*Pk*divv (residual term)
+      if (uawsom_internal_e) then
         w(ixO^S,e_)=w(ixO^S,e_)+ qdt*(wCT(ixO^S,wAminus_)*Gamma_minus(ixO^S) &
                               +wCT(ixO^S,wAplus_)*Gamma_plus(ixO^S)+ wCT(ixO^S,wkplus_)**(3.d0/2.d0)/(wCT(ixO^S,rho_)*(1+ff*zeta(ixO^S)-ff)**(-1.d0))**0.5d0/Lperp(ixO^S) &
                               +wCT(ixO^S,wkminus_)**(3.d0/2.d0)/(wCT(ixO^S,rho_)*(1+ff*zeta(ixO^S)-ff)**(-1.d0))**0.5d0/Lperp(ixO^S))                              
       else
-        !> MAX UPDATE: I think this should be + and not -
-        w(ixO^S,e_) = w(ixO^S,e_)+qdt*(zeta(ixO^S)-1.d0)/(zeta(ixO^S)+1.d0)*(zeta(ixO^S)+1.d0)*(wCT(ixO^S,wkplus_) + wCT(ixO^S,wkminus_))/4.d0*divv(ixO^S) 
+       !w(ixO^S,e_) = w(ixO^S,e_)+qdt*(zeta(ixO^S)-1.d0)/(zeta(ixO^S)+1.d0)*(zeta(ixO^S)+1.d0)*(wCT(ixO^S,wkplus_) + wCT(ixO^S,wkminus_))/4.d0*divv(ixO^S) 
+        w(ixO^S,e_) = w(ixO^S,e_)+qdt*(1.d0-2.d0*ff)*(zeta(ixO^S)-1.d0)/(4.d0*(1.d0+ff*(zeta(ixO^S)-1.d0)))*(wCT(ixO^S,wkplus_)+wCT(ixO^S,wkminus_))*divv(ixO^S)
       end if
     endif
   end subroutine w_add_source
@@ -3747,7 +3818,7 @@ contains
     double precision, intent(out) :: zeta(ixI^S) !, zeta_base(ixI^S)
     
     zeta(ixI^S) = (zeta0-1.d0)*exp(-(x(ixI^S,1)-xprobmin1)/(5.d0*6.961d10/unit_length))+1.d0 
-      
+ 
   end subroutine get_zeta
 
   !> handle small or negative internal energy
@@ -6130,4 +6201,6 @@ contains
   end subroutine b_from_vector_potential
 
 end module mod_uawsom_phys
+
+
 
